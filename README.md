@@ -122,6 +122,7 @@ for a fully commented example.
 | Key             | Type     | Default | Description                       |
 |-----------------|----------|---------|-----------------------------------|
 | `poll_interval` | duration | `15s`   | How often to poll peers           |
+| `discovery_wait` | duration | `5m`   | How long `cm fetch` keeps retrying peer discovery (`poll_interval` apart) while it finds no peers, e.g. while Tailscale is still connecting after boot. `0s` fails after one attempt. Not used when `[fallback]` is enabled |
 | `dc_affinity`   | string[] | `[]`    | Prefer peers in these datacenters |
 
 ### `[peers.static]`
@@ -216,6 +217,12 @@ sudo systemctl enable --now cm
 
 The service runs `cm fetch` before starting the daemon to ensure an initial
 snapshot is available. A failed fetch does not block the daemon.
+
+When `cm fetch` finds no peers, it retries discovery every `poll_interval`
+for up to `peers.discovery_wait` (default `5m`) before it gives up, so a
+fetch that starts before the network is up still finds its peers. The
+`ExecStartPre` step is bound by systemd's `TimeoutStartSec`; raise it when
+the fetch should be allowed to wait and download.
 
 `cm fetch` exits non-zero when no usable local snapshot exists, or when the
 local bootstrap is at least `min_slots_behind` behind the best peer, and no

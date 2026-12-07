@@ -68,6 +68,9 @@ and offline-too-long recovery, plus cheap incremental top-ups.
 - **Fetch outcome** — what a cycle achieved: `Downloaded`, `NotNeeded`,
   `NoPeers`, or `Unresolved(reason)`. `cm fetch` fails on `NoPeers` and on an
   unresolved `bootstrap` or `behind`; an unresolved `topup` is not a failure.
+- **Discovery wait** — `cm fetch` retries peer discovery for up to
+  `peers.discovery_wait` while it finds no peers (skipped when the external
+  fallback is enabled). The daemon is unaffected: its poll loop keeps going.
 
 ## Download plan
 

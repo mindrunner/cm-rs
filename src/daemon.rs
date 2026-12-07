@@ -1,3 +1,5 @@
+use std::time::{Duration, Instant};
+
 use tracing::{info, warn};
 
 use crate::config::Config;
@@ -100,7 +102,7 @@ async fn run_index_watcher(index: SnapshotIndex, metrics: Metrics) {
             warn!(error = %e, "inotify watcher restarting");
         }
         update_local_metrics(&index, &metrics).await;
-        tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+        tokio::time::sleep(Duration::from_secs(1)).await;
     }
 }
 
@@ -163,17 +165,82 @@ fn local_daemon_url(listen_addr: &str) -> String {
 /// Peer state from a locally running daemon, if one answers quickly.
 async fn fetch_daemon_peers(listen_addr: &str) -> anyhow::Result<Vec<PeerInfo>> {
     let client = reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(1))
+        .timeout(Duration::from_secs(1))
         .build()?;
     let url = format!("{}/api/v1/peers", local_daemon_url(listen_addr));
     let peers: Vec<PeerInfo> = client.get(&url).send().await?.json().await?;
     Ok(peers)
 }
 
-/// One-shot fetch: reuse the local daemon's warm peer state when available
-/// (no wait, includes bandwidth history), otherwise run one poll cycle; then
-/// find the best snapshot, download, exit. With `force`, the freshness gate
-/// is bypassed (`min_slots_behind` treated as 0).
+/// One discovery attempt: reuse the local daemon's warm peer state when it
+/// has peers (no wait, includes bandwidth history), otherwise run one poll
+/// cycle. Returns the number of known peers.
+async fn discover_peers_once(peer_mgr: &PeerManager, listen_addr: &str) -> usize {
+    match fetch_daemon_peers(listen_addr).await {
+        Ok(peers) if !peers.is_empty() => {
+            info!(
+                peer_count = peers.len(),
+                "using warm peer state from local daemon"
+            );
+            peer_mgr.hydrate(peers).await;
+        }
+        _ => {
+            info!("no local daemon answering, polling peers directly...");
+            peer_mgr.poll_once().await;
+        }
+    }
+    peer_mgr.peer_count().await
+}
+
+/// Run `attempt` until it reports at least one peer or `wait` has passed,
+/// sleeping `interval` (at least 1s, at most the time left) between
+/// attempts. A zero `wait` makes exactly one attempt. Returns the last
+/// peer count.
+async fn wait_for_peers<F, Fut>(wait: Duration, interval: Duration, mut attempt: F) -> usize
+where
+    F: FnMut() -> Fut,
+    Fut: Future<Output = usize>,
+{
+    let start = Instant::now();
+    let interval = interval.max(MIN_DISCOVERY_RETRY);
+    let mut attempts: u32 = 1;
+    loop {
+        let peer_count = attempt().await;
+        let elapsed = start.elapsed();
+        if peer_count > 0 || elapsed >= wait {
+            if peer_count == 0 && attempts > 1 {
+                info!(
+                    attempts,
+                    waited_secs = elapsed.as_secs(),
+                    "peer discovery wait exhausted"
+                );
+            }
+            return peer_count;
+        }
+        let pause = interval.min(wait - elapsed);
+        info!(
+            attempt = attempts,
+            retry_in_secs = pause.as_secs_f64(),
+            remaining_secs = (wait - elapsed).as_secs(),
+            "no peers discovered yet, retrying"
+        );
+        tokio::time::sleep(pause).await;
+        attempts += 1;
+    }
+}
+
+/// Shortest pause between two discovery attempts, so a `poll_interval` of
+/// zero cannot spin.
+#[cfg(not(test))]
+const MIN_DISCOVERY_RETRY: Duration = Duration::from_secs(1);
+#[cfg(test)]
+const MIN_DISCOVERY_RETRY: Duration = Duration::from_millis(1);
+
+/// One-shot fetch: discover peers (see [`discover_peers_once`]), retrying for
+/// up to `peers.discovery_wait` while none are found; then find the best
+/// snapshot, download, exit. With the external fallback enabled, peers are
+/// not required, so discovery runs once without waiting. With `force`, the
+/// freshness gate is bypassed (`min_slots_behind` treated as 0).
 pub async fn fetch_once(mut config: Config, force: bool) -> anyhow::Result<()> {
     info!("one-shot snapshot fetch");
 
@@ -189,21 +256,15 @@ pub async fn fetch_once(mut config: Config, force: bool) -> anyhow::Result<()> {
 
     let peer_mgr = PeerManager::new(config.peers.clone(), metrics.clone());
 
-    match fetch_daemon_peers(&config.node.listen_addr).await {
-        Ok(peers) if !peers.is_empty() => {
-            info!(
-                peer_count = peers.len(),
-                "using warm peer state from local daemon"
-            );
-            peer_mgr.hydrate(peers).await;
-        }
-        _ => {
-            info!("no local daemon answering, polling peers directly...");
-            peer_mgr.poll_once().await;
-        }
-    }
-
-    let peer_count = peer_mgr.peer_count().await;
+    let discovery_wait = if config.fallback.enabled {
+        Duration::ZERO
+    } else {
+        config.peers.discovery_wait
+    };
+    let peer_count = wait_for_peers(discovery_wait, config.peers.poll_interval, || {
+        discover_peers_once(&peer_mgr, &config.node.listen_addr)
+    })
+    .await;
     info!(peer_count, "peer discovery complete");
 
     if peer_count == 0 && !config.fallback.enabled {
@@ -337,9 +398,84 @@ async fn update_local_metrics(index: &SnapshotIndex, metrics: &Metrics) {
 
 #[cfg(test)]
 mod tests {
-    use std::time::{Duration, Instant};
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
 
     use super::*;
+    use crate::test_helpers::test_config;
+
+    /// Attempt closure that reports `counts[i]` on the i-th call (0 after the
+    /// list runs out) and counts its calls.
+    fn scripted_attempts(
+        counts: Vec<usize>,
+    ) -> (Arc<AtomicUsize>, impl FnMut() -> std::future::Ready<usize>) {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let seen = calls.clone();
+        let attempt = move || {
+            let i = seen.fetch_add(1, Ordering::SeqCst);
+            std::future::ready(counts.get(i).copied().unwrap_or(0))
+        };
+        (calls, attempt)
+    }
+
+    #[tokio::test]
+    async fn wait_for_peers_returns_when_a_later_attempt_finds_peers() {
+        let (calls, attempt) = scripted_attempts(vec![0, 0, 3]);
+        let start = Instant::now();
+        let count =
+            wait_for_peers(Duration::from_secs(10), Duration::from_millis(50), attempt).await;
+        assert_eq!(count, 3);
+        assert_eq!(calls.load(Ordering::SeqCst), 3);
+        assert!(start.elapsed() >= Duration::from_millis(100));
+        assert!(start.elapsed() < Duration::from_secs(5));
+    }
+
+    #[tokio::test]
+    async fn wait_for_peers_gives_up_at_deadline() {
+        let (calls, attempt) = scripted_attempts(vec![]);
+        let start = Instant::now();
+        let count = wait_for_peers(
+            Duration::from_millis(300),
+            Duration::from_millis(50),
+            attempt,
+        )
+        .await;
+        assert_eq!(count, 0);
+        assert!(start.elapsed() >= Duration::from_millis(300));
+        assert!(start.elapsed() < Duration::from_secs(5));
+        assert!(calls.load(Ordering::SeqCst) >= 2);
+    }
+
+    #[tokio::test]
+    async fn wait_for_peers_zero_wait_makes_one_attempt() {
+        let (calls, attempt) = scripted_attempts(vec![]);
+        let count = wait_for_peers(Duration::ZERO, Duration::from_secs(60), attempt).await;
+        assert_eq!(count, 0);
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn fetch_once_without_peers_fails_at_once_with_zero_wait() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut config = test_config(dir.path(), vec![]);
+        config.peers.discovery_wait = Duration::ZERO;
+        let start = Instant::now();
+        let err = fetch_once(config, false).await.unwrap_err();
+        assert_eq!(err.to_string(), "no peers discovered, cannot fetch");
+        assert!(start.elapsed() < Duration::from_secs(5));
+    }
+
+    #[tokio::test]
+    async fn fetch_once_without_peers_fails_after_discovery_wait() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut config = test_config(dir.path(), vec![]);
+        config.peers.discovery_wait = Duration::from_millis(500);
+        config.peers.poll_interval = Duration::from_millis(100);
+        let start = Instant::now();
+        let err = fetch_once(config, false).await.unwrap_err();
+        assert_eq!(err.to_string(), "no peers discovered, cannot fetch");
+        assert!(start.elapsed() >= Duration::from_millis(500));
+    }
 
     #[test]
     fn local_daemon_url_maps_wildcard_binds_to_loopback() {
