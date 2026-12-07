@@ -32,6 +32,13 @@ snapshot_dir = "/mnt/snapshots"
 # Default: "15s"
 # poll_interval = "15s"
 
+# How long a one-shot `cm fetch` keeps retrying peer discovery while it finds
+# no peers (one attempt per poll_interval), e.g. while Tailscale is still
+# connecting after boot. "0s" fails after the first attempt. Not used when
+# [fallback] is enabled, since peers are then not required.
+# Default: "5m"
+# discovery_wait = "5m"
+
 # Prefer peers whose datacenter label matches one of these values.
 # dc_affinity = ["ams", "fra"]
 

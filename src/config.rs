@@ -12,6 +12,9 @@ fn default_metrics_addr() -> String {
 fn default_poll_interval() -> Duration {
     Duration::from_secs(15)
 }
+fn default_discovery_wait() -> Duration {
+    Duration::from_secs(300)
+}
 fn default_parallel_chunks() -> u16 {
     16
 }
@@ -94,6 +97,11 @@ pub struct NodeConfig {
 pub struct PeersConfig {
     #[serde(default = "default_poll_interval", with = "humantime_serde")]
     pub poll_interval: Duration,
+    /// How long `cm fetch` keeps retrying peer discovery when it finds no
+    /// peers, `poll_interval` apart. Covers a boot race where the network
+    /// (e.g. Tailscale) comes up after cm. "0s" gives up after one attempt.
+    #[serde(default = "default_discovery_wait", with = "humantime_serde")]
+    pub discovery_wait: Duration,
     #[serde(default, rename = "static")]
     pub static_peers: Option<StaticPeersConfig>,
     #[serde(default)]
@@ -107,6 +115,7 @@ impl Default for PeersConfig {
     fn default() -> Self {
         Self {
             poll_interval: default_poll_interval(),
+            discovery_wait: default_discovery_wait(),
             static_peers: None,
             tailscale: None,
             dc_affinity: Vec::new(),
@@ -337,6 +346,7 @@ mod tests {
         assert_eq!(cfg.node.listen_addr, "0.0.0.0:13080");
         assert_eq!(cfg.node.metrics_addr, "0.0.0.0:9184");
         assert_eq!(cfg.peers.poll_interval, Duration::from_secs(15));
+        assert_eq!(cfg.peers.discovery_wait, Duration::from_secs(300));
         assert!(cfg.peers.static_peers.is_none());
         assert!(cfg.peers.tailscale.is_none());
         assert_eq!(cfg.download.parallel_chunks, 16);
@@ -548,6 +558,7 @@ mod tests {
 
             [peers]
             poll_interval = "5s"
+            discovery_wait = "90s"
 
             [auto]
             check_interval = "2m"
@@ -558,6 +569,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(cfg.peers.poll_interval, Duration::from_secs(5));
+        assert_eq!(cfg.peers.discovery_wait, Duration::from_secs(90));
         assert_eq!(cfg.auto.check_interval, Duration::from_secs(120));
         assert_eq!(cfg.s3.upload_interval, Duration::from_secs(3600));
     }
