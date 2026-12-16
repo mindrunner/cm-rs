@@ -2,7 +2,7 @@
 name = "cm"
 version = "0.3.0"
 edition = "2024"
-rust-version = "1.91"
+rust-version = "1.94.1"
 description = "Decentralized Solana snapshot cluster manager"
 license = "Apache-2.0"
 repository = "https://github.com/mindrunner/cm-rs"
