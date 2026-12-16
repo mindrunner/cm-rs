@@ -47,7 +47,7 @@ graph LR
 cargo install --git https://github.com/mindrunner/cm-rs
 ```
 
-Requires Rust 1.91+ (edition 2024).
+Requires Rust 1.94.1+ (edition 2024).
 
 ### Pre-built binaries
 

@@ -1,4 +1,4 @@
-FROM rust:1-bookworm AS builder
+FROM rust:1-trixie AS builder
 
 RUN apt-get update && apt-get install -y cmake clang pkg-config libssl-dev && rm -rf /var/lib/apt/lists/*
 
@@ -8,7 +8,7 @@ COPY src/ src/
 
 RUN cargo build --release --bin cm
 
-FROM debian:bookworm-slim
+FROM debian:trixie-slim
 
 RUN apt-get update && \
     apt-get install -y --no-install-recommends ca-certificates aria2 && \
