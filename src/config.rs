@@ -3,6 +3,10 @@ use std::time::Duration;
 
 use serde::Deserialize;
 
+/// Durations are written like "500ms", "15s", "5m" or "1h 30m" (jiff's
+/// friendly format; ISO 8601 such as "PT5M" also works).
+use jiff::fmt::serde::unsigned_duration::required as duration;
+
 fn default_listen_addr() -> String {
     "0.0.0.0:13080".into()
 }
@@ -92,7 +96,7 @@ pub struct NodeConfig {
 
 #[derive(Debug, Deserialize, Clone)]
 pub struct PeersConfig {
-    #[serde(default = "default_poll_interval", with = "humantime_serde")]
+    #[serde(default = "default_poll_interval", with = "duration")]
     pub poll_interval: Duration,
     #[serde(default, rename = "static")]
     pub static_peers: Option<StaticPeersConfig>,
@@ -230,13 +234,13 @@ pub struct FallbackConfig {
     /// Drop candidates measuring below this (bytes/sec). 0 accepts any.
     #[serde(default)]
     pub min_source_speed: u64,
-    #[serde(default = "default_probe_timeout", with = "humantime_serde")]
+    #[serde(default = "default_probe_timeout", with = "duration")]
     pub probe_timeout: Duration,
-    #[serde(default = "default_speed_test_timeout", with = "humantime_serde")]
+    #[serde(default = "default_speed_test_timeout", with = "duration")]
     pub speed_test_timeout: Duration,
     /// Minimum gap between external probe rounds; probe results are reused
     /// within this window.
-    #[serde(default = "default_fallback_cooldown", with = "humantime_serde")]
+    #[serde(default = "default_fallback_cooldown", with = "duration")]
     pub cooldown: Duration,
 }
 
@@ -273,7 +277,7 @@ pub struct S3Config {
     pub prefix: String,
     #[serde(default)]
     pub path_style: bool,
-    #[serde(default = "default_upload_interval", with = "humantime_serde")]
+    #[serde(default = "default_upload_interval", with = "duration")]
     pub upload_interval: Duration,
 }
 
@@ -281,7 +285,7 @@ pub struct S3Config {
 pub struct AutoConfig {
     #[serde(default)]
     pub enabled: bool,
-    #[serde(default = "default_check_interval", with = "humantime_serde")]
+    #[serde(default = "default_check_interval", with = "duration")]
     pub check_interval: Duration,
 }
 
@@ -540,14 +544,17 @@ mod tests {
     }
 
     #[test]
-    fn humantime_durations() {
+    fn friendly_durations() {
         let cfg = Config::from_str(
             r#"
             [node]
             snapshot_dir = "/tmp"
 
             [peers]
-            poll_interval = "5s"
+            poll_interval = "500ms"
+
+            [fallback]
+            cooldown = "1h 30m"
 
             [auto]
             check_interval = "2m"
@@ -557,9 +564,24 @@ mod tests {
             "#,
         )
         .unwrap();
-        assert_eq!(cfg.peers.poll_interval, Duration::from_secs(5));
+        assert_eq!(cfg.peers.poll_interval, Duration::from_millis(500));
+        assert_eq!(cfg.fallback.cooldown, Duration::from_secs(5400));
         assert_eq!(cfg.auto.check_interval, Duration::from_secs(120));
         assert_eq!(cfg.s3.upload_interval, Duration::from_secs(3600));
+    }
+
+    #[test]
+    fn day_durations_are_rejected() {
+        let result = Config::from_str(
+            r#"
+            [node]
+            snapshot_dir = "/tmp"
+
+            [auto]
+            check_interval = "1d"
+            "#,
+        );
+        assert!(result.is_err());
     }
 
     #[test]

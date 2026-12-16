@@ -129,11 +129,7 @@ impl Metrics {
         );
 
         let peer_errors = Family::<PeerLabel, Counter>::default();
-        reg.register(
-            "cm_peer_errors_total",
-            "Peer error count",
-            peer_errors.clone(),
-        );
+        reg.register("cm_peer_errors", "Peer error count", peer_errors.clone());
 
         let peers_total = Gauge::default();
         reg.register(
@@ -151,7 +147,7 @@ impl Metrics {
 
         let download_bytes = Counter::default();
         reg.register(
-            "cm_download_bytes_total",
+            "cm_download_bytes",
             "Total bytes downloaded",
             download_bytes.clone(),
         );
@@ -212,5 +208,24 @@ impl Metrics {
 pub fn peer_label(peer: &str) -> PeerLabel {
     PeerLabel {
         peer: peer.to_string(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn counters_export_a_single_total_suffix() {
+        let m = Metrics::new(None);
+        m.peer_errors.get_or_create(&peer_label("p")).inc();
+        m.download_bytes.inc();
+        let out = m.encode();
+        assert!(
+            out.contains("\ncm_peer_errors_total{peer=\"p\"} 1\n"),
+            "{out}"
+        );
+        assert!(out.contains("\ncm_download_bytes_total 1\n"), "{out}");
+        assert!(!out.contains("_total_total"), "{out}");
     }
 }
