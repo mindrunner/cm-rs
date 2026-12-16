@@ -8,7 +8,7 @@ Thanks for your interest in contributing! Here's how to get started.
 cargo build
 ```
 
-Minimum supported Rust version: **1.94.1** (edition 2024).
+Minimum supported Rust version: **1.95** (edition 2024).
 
 ## Running Tests
 
